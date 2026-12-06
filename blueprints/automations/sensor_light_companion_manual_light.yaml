@@ -1,0 +1,136 @@
+blueprint:
+  name: Sensor Light Companion - Manual Light
+  author: tabula-raza
+  description: >
+    Companion to Blackshome's **Sensor Light** blueprint for lights that should
+    never turn on by motion but should turn off with the room, such as vanity
+    lights next to motion-controlled ceiling lights.
+
+
+    **How it works**
+
+    - An automation (normally the Sensor Light) turns the main light OFF while
+      nobody is detected → the manual lights turn OFF too.
+
+    - The main light is turned OFF by hand (paddle or dashboard) → the manual
+      lights stay ON, so they can still be used on their own.
+
+    - Safety net: the Sensor Light trigger stays OFF for the safety-net time →
+      the manual lights turn OFF, whatever the main light did.
+
+    - Any detection restarts the safety-net count.
+
+
+    This automation never turns anything ON, and it never touches the main
+    light, the Sensor Light trigger or its sensors.
+
+
+    **Notes**
+
+    - Don't add the manual lights to the Sensor Light automation.
+
+    - Keep the safety-net time longer than the Sensor Light's time delay plus
+      any dim-before-off time, so the normal path happens first.
+
+    - Works with **Sensor Light Companion - Door**: when that companion turns the
+      main light back off because nobody was detected, this automation treats it
+      like any automatic off.
+  domain: automation
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    manual_lights:
+      name: Manual lights / switches
+      description: The lights or switches to turn off. They are never turned on.
+      selector:
+        entity:
+          filter:
+            - domain:
+                - light
+                - switch
+          multiple: true
+    main_lights:
+      name: Main lights / switches
+      description: The lights or switches the Sensor Light automation controls.
+      selector:
+        entity:
+          filter:
+            - domain:
+                - light
+                - switch
+          multiple: true
+    sensor_light_trigger:
+      name: Sensor Light trigger
+      description: The binary sensor (or group) used as the Sensor Light automation's trigger.
+      selector:
+        entity:
+          filter:
+            - domain: binary_sensor
+    include_safety_net:
+      name: Use the safety net
+      description: >
+        Turn the manual lights off after the safety-net time with no detection,
+        even if the main light was turned off by hand.
+      default: true
+      selector:
+        boolean:
+    safety_net_time:
+      name: Safety-net time
+      description: How long the Sensor Light trigger must stay off before the manual lights turn off.
+      default:
+        hours: 0
+        minutes: 10
+        seconds: 0
+      selector:
+        duration:
+
+mode: single
+max_exceeded: silent
+
+variables:
+  manual_lights: !input manual_lights
+  sensor_light_trigger: !input sensor_light_trigger
+  include_safety_net: !input include_safety_net
+
+triggers:
+  - trigger: state
+    entity_id: !input main_lights
+    from: "on"
+    to: "off"
+    id: main_off
+  - trigger: state
+    entity_id: !input sensor_light_trigger
+    to: "off"
+    for: !input safety_net_time
+    id: no_detection
+
+conditions:
+  - alias: At least one manual light is on
+    condition: template
+    value_template: "{{ manual_lights | select('is_state', 'on') | list | count > 0 }}"
+  - condition: or
+    conditions:
+      - alias: Main light turned off by an automation while nobody is detected
+        condition: and
+        conditions:
+          - condition: trigger
+            id: main_off
+          - alias: Turned off by an automation (paddle and dashboard changes have no parent context)
+            condition: template
+            value_template: "{{ trigger.to_state.context.parent_id is not none }}"
+          - alias: Nobody detected
+            condition: template
+            value_template: "{{ not is_state(sensor_light_trigger, 'on') }}"
+      - alias: Safety net - no detection for the safety-net time
+        condition: and
+        conditions:
+          - condition: trigger
+            id: no_detection
+          - condition: template
+            value_template: "{{ include_safety_net }}"
+
+actions:
+  - alias: Turn off the manual lights that are on
+    action: homeassistant.turn_off
+    target:
+      entity_id: "{{ manual_lights | select('is_state', 'on') | list }}"
